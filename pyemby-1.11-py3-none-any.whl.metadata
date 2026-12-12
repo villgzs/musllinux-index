@@ -1,0 +1,251 @@
+Metadata-Version: 2.4
+Name: pyEmby
+Version: 1.11
+Summary: Python asyncio interface for the Emby Media Server API - live session tracking over websockets and playback control.
+Home-page: https://github.com/mezz64/pyemby
+Download-URL: https://github.com/mezz64/pyemby/tarball/1.11
+Author: John Mihalic
+Author-email: mezz64@users.noreply.github.com
+License: MIT
+Keywords: emby,media server,api wrapper,asyncio,websocket,homeassistant
+Classifier: Development Status :: 5 - Production/Stable
+Classifier: Framework :: AsyncIO
+Classifier: Intended Audience :: Developers
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.10
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Programming Language :: Python :: 3.12
+Classifier: Programming Language :: Python :: 3.13
+Classifier: Topic :: Home Automation
+Classifier: Topic :: Multimedia :: Video
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+License-File: LICENSE.txt
+Requires-Dist: aiohttp>=3.0
+Dynamic: author
+Dynamic: author-email
+Dynamic: classifier
+Dynamic: description
+Dynamic: description-content-type
+Dynamic: download-url
+Dynamic: home-page
+Dynamic: keywords
+Dynamic: license
+Dynamic: license-file
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary
+
+[![PyPI](https://img.shields.io/pypi/v/pyEmby.svg)](https://pypi.python.org/pypi/pyEmby)
+[![Tests](https://github.com/mezz64/pyEmby/actions/workflows/tests.yml/badge.svg)](https://github.com/mezz64/pyEmby/actions/workflows/tests.yml)
+
+# Introduction
+
+pyEmby is an asyncio Python library for the [Emby Media Server](https://emby.media) API. It tracks the server's client sessions in real time and can control playback on them:
+
+* **`EmbyServer`**: connects to the server, loads the current sessions, then subscribes to session updates over a websocket. It keeps a dictionary of `EmbyDevice` objects and calls your callbacks when devices appear, change, or go away. The websocket reconnects automatically if the connection drops.
+* **`EmbyDevice`**: one Emby client session (a TV app, web browser, phone, etc.). It exposes what is playing (title, series/season/episode, album/artist, artwork, position, runtime) and the playback state, and can send play, pause, stop, next, previous, and seek commands.
+
+pyEmby was written mainly for the [Home Assistant Emby integration](https://www.home-assistant.io/integrations/emby/). The integration's source is a complete usage example.
+
+Code is licensed under the MIT license.
+
+# Requirements
+
+* Python 3.10+
+* [aiohttp](https://pypi.org/project/aiohttp/) >= 3.0
+* An Emby server and an API key (Emby dashboard → *Advanced* → *API Keys*)
+
+# Installation
+
+```
+pip install pyemby
+```
+
+# Usage
+
+`EmbyServer` runs on asyncio. Create it inside your application's running event loop and pyEmby uses that loop: `start()` returns immediately and the connection runs in the background. Created outside a running loop, pyEmby runs a loop of its own, and `start()` blocks until `stop()`. The `loop` argument is deprecated and no longer needed.
+
+```python
+import asyncio
+from pyemby import EmbyServer
+
+
+async def main():
+    emby = EmbyServer('192.168.1.10', 'YOUR_API_KEY', port=8096, ssl=False)
+
+    def devices_changed(_):
+        for dev_id, device in emby.devices.items():
+            print(dev_id, device.name, device.state, device.media_title)
+
+    def device_stale(dev_id):
+        print('Device went away:', dev_id)
+
+    emby.add_new_devices_callback(devices_changed)
+    emby.add_stale_devices_callback(device_stale)
+
+    emby.start()          # registers with the server and opens the websocket
+    try:
+        await asyncio.sleep(3600)
+    finally:
+        await emby.stop()
+
+asyncio.run(main())
+```
+
+Device keys in `emby.devices` have the form `<DeviceId>.<Client>`. Use these keys with `add_update_callback` to watch one device:
+
+```python
+emby.add_update_callback(lambda dev_id: print('Updated:', dev_id), 'abc123.Emby Web')
+```
+
+Playback commands are coroutines:
+
+```python
+device = emby.devices['abc123.Emby Web']
+await device.media_pause()
+await device.media_seek(90)   # seconds
+```
+
+## `EmbyServer`
+
+`EmbyServer(host, api_key, port=8096, ssl=False, loop=None, session=None, device_id=None)`
+
+* `session`: an `aiohttp.ClientSession` to use. pyEmby never closes a session you pass in; without one, it creates its own and closes it in `stop()`.
+* `device_id`: a stable ID for pyEmby's own session on the server. It defaults to `uuid.getnode()`, which can change between restarts.
+
+### Callbacks
+* `add_new_devices_callback(callback)`: called when new devices are discovered, or when a known device becomes active again.
+* `add_stale_devices_callback(callback)`: called with the device key when a device is no longer in the session list.
+* `add_update_callback(callback, device_key)` / `remove_update_callback(callback, device_key)`: called with the device key when that device's playback state changes.
+* `add_connection_callback(callback)` / `remove_connection_callback(callback)`: called with `True` when live updates start, and `False` when the connection to the server is lost or stopped. On a reconnect, the session list is reloaded before `True` is reported, so device states are already current.
+
+### Properties
+* `devices`: dictionary of `EmbyDevice` objects keyed by `<DeviceId>.<Client>`
+* `sessions`: the most recent raw session list from the server
+* `connected`: `True` while pyEmby is receiving live updates. While it is `False`, device states are not being updated, so you may want to show devices as unavailable.
+* `unique_id`: the client ID pyEmby registers with the server
+* `api_key`: the configured API key
+
+### Functions
+* `start()`: register with the server and open the websocket. This call blocks if pyEmby owns the event loop.
+* `stop()` *(coroutine)*: close the websocket and stop reconnecting
+* `get_server_info()` *(coroutine)*: the server's `/System/Info` as a dictionary, including `Id`, `ServerName` and `Version`. It needs a valid API key, so it checks the connection and the key in one call, and it works without calling `start()`. It raises the exceptions below.
+* `async_get_latest_items(user_id, limit=3, is_played='false', include_item_types='episode')` *(coroutine)*: the most recently added library items for a user
+
+### Errors
+
+`get_server_info()` and the `EmbyDevice` playback commands raise these exceptions, all importable from `pyemby`:
+
+* `EmbyAuthError`: the server rejected the API key (HTTP 401 or 403).
+* `EmbyConnectionError`: the server couldn't be reached, timed out, returned another HTTP error, or didn't answer like an Emby server. For playback commands, only server errors (HTTP 5xx) count here.
+* `EmbyError`: the base class of both. A playback command the server refuses raises `EmbyError` itself, with the server's reason, e.g. `HTTP 404: Session ... not found.` when the app on the device has closed.
+
+```python
+from pyemby import EmbyAuthError, EmbyConnectionError, EmbyServer
+
+emby = EmbyServer('192.168.1.10', 'YOUR_API_KEY')
+try:
+    info = await emby.get_server_info()
+except EmbyAuthError:
+    ...  # ask for a new API key
+except EmbyConnectionError:
+    ...  # retry later
+else:
+    print(info['ServerName'], info['Id'])
+finally:
+    await emby.stop()   # closes pyEmby's own HTTP session
+```
+
+The background connection started by `start()` never raises. It logs failures and keeps retrying.
+
+## `EmbyDevice`
+
+### Properties
+* Identity: `unique_id` (the Emby device ID), `session_id`, `name`, `client` (the app, e.g. `Emby for Android`), `app_version` (the app's version), `username`, `supports_remote_control`
+* State: `state` (`Playing`, `Paused`, `Idle`, `Off`), `is_active`, `is_nowplaying`
+* Media: `media_id`, `media_type`, `media_title`, `media_series_title`, `media_season`, `media_episode`, `media_album_name`, `media_artist`, `media_album_artist`, `media_image_url`
+* Progress (in seconds): `media_position`, `media_runtime`, `media_percent_played`
+* `session_raw`: the raw session dictionary from the server
+
+### Functions (coroutines)
+* `media_play()`, `media_pause()`, `media_stop()`, `media_next()`, `media_previous()`
+* `media_seek(position)`: seek to `position` seconds
+* `set_playstate(state, pos=0)`: send any Emby playstate command
+
+## Describing devices
+
+To list the server and its clients as devices (for example in Home Assistant's device registry):
+
+| | Server | Each client (`emby.devices[key]`) |
+|---|---|---|
+| Unique ID | `info['Id']` from `get_server_info()` | the device key, `<DeviceId>.<Client>` |
+| Name | `info['ServerName']` | `device.name` |
+| Model | `Emby Server` | `device.client` |
+| Software version | `info['Version']` | `device.app_version` |
+
+One physical device can run several Emby apps. Each app has its own key, so it appears as a separate client.
+
+# Development
+
+```
+python -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/python -m unittest discover -s test -v
+```
+
+The tests run offline against sample session data. They run on every pull request across all supported Python versions.
+
+## Testing against a real server
+
+Put your server details in a `.env` file at the repo root. The file is gitignored, so it won't be committed:
+
+```
+EMBY_HOST=192.168.1.10
+EMBY_API_KEY=your-api-key
+# EMBY_PORT=8096
+# EMBY_SSL=1
+```
+
+Load it into your shell with `set -a; source .env; set +a`, then:
+
+```
+# Watch devices and print every event live (Ctrl-C to quit)
+.venv/bin/python scripts/emby_live.py monitor
+
+# List current sessions and their state
+.venv/bin/python scripts/emby_live.py info
+
+# Send a command. The device can be any unique part of its name or key.
+.venv/bin/python scripts/emby_live.py control "living room" pause
+.venv/bin/python scripts/emby_live.py control "living room" seek 600
+
+# Save raw session JSON, e.g. to build test cases from real data
+.venv/bin/python scripts/emby_live.py capture captures/sessions.json
+
+# Read-only checks against the server (skipped when EMBY_HOST is unset)
+.venv/bin/python -m unittest test.test_live -v
+```
+
+Add `-v` to the script for pyEmby debug logging. Captured session files contain user names, device IDs and IP addresses. The `captures/` folder is gitignored; review any capture before sharing it.
+
+## Releasing
+
+Releases go to PyPI automatically through [trusted publishing](https://docs.pypi.org/trusted-publishers/):
+
+1. Bump `__version__` in `pyemby/constants.py`. `setup.py` reads the version from there.
+2. Commit and merge to `master`.
+3. Tag the commit with the exact version and push the tag:
+   ```
+   git tag 1.11 -m "1.11 release"
+   git push origin 1.11
+   ```
+
+The *Publish to PyPI* workflow checks that the tag matches the package version, then builds the sdist and wheel and uploads them.
+
+# Version history
+
+* **1.11**: Requires Python 3.10+. Fixes for event loop handling, reconnects, stale device states after a reconnect, and IPv6 hosts. Adds distinct exceptions (`EmbyError`, `EmbyAuthError`, `EmbyConnectionError`), `get_server_info()`, connection state (`connected` and connection callbacks), and `EmbyDevice.app_version`. The API key is sent in a header, and pyEmby's own sessions are hidden from `devices`. **Behavior changes:** playback commands now raise `EmbyError` when they fail instead of only logging, and the `loop` argument of `EmbyServer` is deprecated.
+* **1.0+**: Rewritten on asyncio. Device updates arrive over a websocket, so polling is no longer needed.
+* **0.2 and earlier**: A simple, synchronous `requests`-based interface. It is still available from the `0.2` tag and the `original` branch.
