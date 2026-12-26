@@ -1,0 +1,248 @@
+Metadata-Version: 2.4
+Name: pynina
+Version: 2.0.1
+Summary: A Python API wrapper to retrieve warnings from the german NINA app.
+Author-email: DeerMaximum <git983456@parabelmail.de>
+Maintainer-email: DeerMaximum <git983456@parabelmail.de>
+License-Expression: MIT
+Project-URL: homepage, https://gitlab.com/DeerMaximum/pynina
+Project-URL: repository, https://gitlab.com/DeerMaximum/pynina
+Keywords: api,wrapper,nina,warning
+Classifier: Development Status :: 5 - Production/Stable
+Classifier: Framework :: AsyncIO
+Classifier: Intended Audience :: Developers
+Classifier: Intended Audience :: Information Technology
+Classifier: Operating System :: OS Independent
+Classifier: Programming Language :: Python
+Classifier: Programming Language :: Python :: 3.13
+Classifier: Topic :: Internet :: WWW/HTTP
+Classifier: Topic :: Software Development
+Classifier: Typing :: Typed
+Requires-Python: >=3.13.2
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: aiohttp>=3.13.5
+Provides-Extra: geo
+Requires-Dist: shapely<3,>=2.2; extra == "geo"
+Dynamic: license-file
+
+# pynina
+
+[![Pipeline](https://gitlab.com/DeerMaximum/pynina/badges/main/pipeline.svg)](https://gitlab.com/DeerMaximum/pynina/-/pipelines)
+[![PyPI version](https://img.shields.io/pypi/v/pynina)](https://pypi.org/project/pynina/)
+[![Python versions](https://img.shields.io/pypi/pyversions/pynina)](https://pypi.org/project/pynina/)
+[![License](https://img.shields.io/pypi/l/pynina)](https://gitlab.com/DeerMaximum/pynina/-/blob/main/LICENSE)
+
+An async Python wrapper for the public NINA warning API at `warnung.bund.de`. Query warnings for one or more German region codes, inspect warning details and recommended actions, and optionally check warning geometry against a location using GeoJSON.
+
+> **Note:** This project is unofficial and not affiliated with the Bundesamt für Bevölkerungsschutz und Katastrophenhilfe (BBK). For emergencies, always use the official NINA app and local authorities as the primary source.
+
+## Features
+
+- Async HTTP client built on `aiohttp`.
+- One or multiple 12-digit region codes per client, with error isolation between regions and between individual warnings.
+- Configurable regions, GeoJSON handling, and request timeout at construction time.
+- Optional owned `ClientSession` management via `aclose()` or the async context manager.
+- Recommended actions taken from instruction text or resolved from instruction codes via downloaded labels.
+- Optional GeoJSON geometry per warning with `affects_location()` location checks.
+- Typed, timezone-aware `datetime` timestamps on warnings.
+
+## Requirements
+
+- Python `>=3.13.2`
+- Runtime dependencies:
+  - `aiohttp`
+- Optional GeoJSON dependency (install with `pynina[geo]`):
+  - `shapely`
+
+## Installation
+
+```sh
+pip install pynina
+```
+
+With GeoJSON support:
+
+```sh
+pip install "pynina[geo]"
+```
+
+## Quick start
+
+```python
+import asyncio
+
+from pynina import ApiError, Nina
+
+REGION = "097800000000"  # Oberallgäu district
+
+
+async def main() -> None:
+    try:
+        async with Nina(regions=[REGION], include_geojson=True) as nina:
+            results = await nina.update()
+    except ApiError as error:
+        # Errors loading global metadata (for example region codes) are raised.
+        print(f"Global request failed: {error}")
+        return
+
+    result = results[REGION]
+    if result.error is not None:
+        # Network/HTTP errors for a single region are returned, not raised.
+        print(f"Could not fetch warnings for {REGION}: {result.error}")
+        return
+
+    for warning_id, error in result.warning_errors.items():
+        print(f"Could not fetch warning {warning_id}: {error}")
+
+    for warning in result.warnings:
+        if not warning.is_active:
+            continue
+        print(f"[{warning.severity}] {warning.headline}")
+        print(f"  Sender: {warning.sender}")
+        print(f"  Areas: {', '.join(warning.affected_areas)}")
+        print(f"  Recommended actions: {warning.recommended_actions}")
+        print(f"  More info: {warning.web}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Region codes are 12-digit ARS/region identifiers. Example output depends on current warnings at the time of the call.
+
+## Client configuration
+
+`Nina` can be constructed with or without a session:
+
+```python
+Nina(
+    session=None,           # optional aiohttp.ClientSession
+    regions=(),             # iterable of 12-digit region codes
+    include_geojson=False,  # fetch GeoJSON geometry per warning
+    timeout=None,           # float seconds, ClientTimeout, or None
+)
+```
+
+- When `session` is omitted, `Nina` creates and owns its own `ClientSession`. Use `await nina.aclose()` or `async with Nina(...) as nina:` to close it.
+- When a session is injected, `Nina` leaves it open on `aclose()` and context exit.
+- Invalid region codes raise `ValueError`.
+- `nina.regions` returns the configured region codes as a `tuple[str, ...]`.
+- `nina.include_geojson` reports whether GeoJSON fetching is enabled.
+
+Regions can be managed at any time:
+
+```python
+nina.add_region("097800000000")      # ignores duplicates after validation
+nina.remove_region("097800000000")   # no-op when not configured
+nina.clear_regions()
+```
+
+Concurrent calls to `nina.update()` are serialized; the result of an update only includes regions configured when it starts.
+
+## Finding region codes
+
+`get_all_regional_codes()` returns a `list[Region]`, where each `Region` has `code` and `name` attributes. Entries are normalized to district-level codes, with special state-level handling for prefixes `02` and `11`. The call fetches Destatis data from xrepository and may raise `ApiError`.
+
+```python
+async with Nina() as nina:
+    codes = await nina.get_all_regional_codes()
+
+    for region in codes:
+        if "Oberallgäu" in region.name:
+            print(f"{region.name}: {region.code}")
+            nina.add_region(region.code)
+```
+
+## Working with warnings
+
+`nina.update()` returns a `dict[str, RegionUpdate]` keyed by configured region code. Each `RegionUpdate` contains:
+
+| Field | Meaning |
+| --- | --- |
+| `warnings` | Successfully fetched `Warning` objects |
+| `error` | `ApiError` if the warning list for the region could not be fetched, otherwise `None` |
+| `warning_errors` | Mapping of warning ID to `ApiError` for failures fetching details or GeoJSON for individual warnings |
+
+A failed region or warning does not abort the update for other regions or warnings. Errors loading action labels are non-fatal: instruction codes are returned unresolved when labels cannot be loaded.
+
+`Warning` fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | NINA warning identifier |
+| `headline` | Warning headline |
+| `severity` | Severity string returned by NINA (for example `Minor`) |
+| `description` | Decoded warning description, or `None` |
+| `sender` | Issuing sender name, or `None` |
+| `affected_areas` | Area descriptions from the warning |
+| `recommended_actions` | Instruction text, or instruction codes resolved through labels; may be empty |
+| `web` | Official information URL, or `None` |
+| `sent` | Timezone-aware `datetime`, or `None` |
+| `start` | Timezone-aware start `datetime` (`effective` or `onset` from the API), or `None` |
+| `expires` | Timezone-aware expiration `datetime`, or `None` |
+| `geojson` | Fetched GeoJSON geometry, or `None` when disabled/unavailable |
+
+Timestamps are `datetime` objects parsed from ISO 8601 input. `description` is converted from HTML to plain text with entities decoded. `recommended_actions` uses the instruction text when present and otherwise resolves `instructionCode` entries.
+
+`Warning.is_valid` is a property evaluated on each access. It returns `False` only when `expires` is set and at or before the current time; it returns `True` when `expires` is `None`. `start` is not considered.
+
+`Warning.is_active` additionally considers `start`: it returns `False` when `start` is in the future or `expires` is at or before the current time, and `True` otherwise.
+
+## Filtering warnings by location
+
+GeoJSON support requires the optional dependency: `pip install "pynina[geo]"`.
+
+GeoJSON fetching is disabled by default. Enable it at construction time with `include_geojson=True`; the setting persists across updates.
+
+```python
+async with Nina(regions=["097800000000"], include_geojson=True) as nina:
+    results = await nina.update()
+```
+
+`Warning.affects_location(latitude, longitude)` accepts coordinates and checks whether the warning applies to that location. The result is tri-state:
+
+- `True` if the location is affected by the warning.
+- `False` if the location is not affected by the warning.
+- `None` if no usable GeoJSON geometry is available for the warning.
+
+```python
+latitude, longitude = 47.56, 10.25  # example coordinates in Oberallgäu
+
+for warning in result.warnings:
+    affects = warning.affects_location(latitude, longitude)
+    if affects is True:
+        print(f"{warning.headline} affects this location")
+    elif affects is None:
+        print(f"No usable geometry for {warning.id}")
+```
+
+If usable GeoJSON is present but `shapely` is not installed, `affects_location()` raises `MissingGeoDependencyError`. When `include_geojson=False`, `warning.geojson` is `None` and `affects_location()` returns `None` without requiring `shapely`.
+
+## Updating multiple regions
+
+```python
+regions = ["097800000000", "083160000000"]
+
+async with Nina(regions=regions) as nina:
+    results = await nina.update()
+
+    for region, result in results.items():
+        if result.error is not None:
+            print(f"{region}: {result.error}")
+            continue
+
+        print(f"{region}: {len(result.warnings)} warning(s)")
+        for warning_id, error in result.warning_errors.items():
+            print(f"  {warning_id}: {error}")
+        for warning in result.warnings:
+            print(f"  {warning.headline}")
+```
+
+## License
+
+MIT, copyright DeerMaximum. See [LICENSE](https://gitlab.com/DeerMaximum/pynina/-/blob/main/LICENSE).
+
+- Repository: [gitlab.com/DeerMaximum/pynina](https://gitlab.com/DeerMaximum/pynina)
+- PyPI: [pypi.org/project/pynina](https://pypi.org/project/pynina/)
+- Issues: [gitlab.com/DeerMaximum/pynina/-/issues](https://gitlab.com/DeerMaximum/pynina/-/issues)
