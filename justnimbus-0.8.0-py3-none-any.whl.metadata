@@ -1,0 +1,19 @@
+Metadata-Version: 2.4
+Name: justnimbus
+Version: 0.8.0
+Summary: A Python Wrapper for the Just Nimbus API
+License-File: LICENSE.md
+Author: kvanzuijlen
+Author-email: 8818390+kvanzuijlen@users.noreply.github.com
+Requires-Python: >=3.10,<4.0
+Classifier: License :: OSI Approved :: Apache Software License
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.10
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Programming Language :: Python :: 3.12
+Classifier: Programming Language :: Python :: 3.13
+Classifier: Programming Language :: Python :: 3.14
+Classifier: Programming Language :: Python :: 3.15
+Requires-Dist: aiomqtt (>=2.0.0,<3.0.0)
+Requires-Dist: requests (>=2.32.4,<3.0.0)
+Project-URL: Repository, https://github.com/kvanzuijlen/justnimbus

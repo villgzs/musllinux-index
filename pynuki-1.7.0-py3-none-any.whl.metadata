@@ -1,0 +1,47 @@
+Metadata-Version: 2.4
+Name: pynuki
+Version: 1.7.0
+Summary: Python bindings for nuki.io bridges
+Author: Philipp Schmitt
+Author-email: Philipp Schmitt <philipp@schmitt.co>
+License-Expression: GPL-3.0-only
+Requires-Dist: requests>=2.27,<3
+Requires-Dist: urllib3>=1.26,<3
+Requires-Dist: pynacl>=1.5.0,<2.0.0
+Requires-Python: >=3.13, <4.0
+Project-URL: Homepage, https://github.com/pschmitt/pynuki
+Project-URL: Repository, https://github.com/pschmitt/pynuki
+Description-Content-Type: text/markdown
+
+# pynuki
+
+![PyPI](https://img.shields.io/pypi/v/pynuki)
+![PyPI - Downloads](https://img.shields.io/pypi/dm/pynuki)
+![PyPI - License](https://img.shields.io/pypi/l/pynuki)
+[![CI](https://github.com/pschmitt/pynuki/workflows/CI/badge.svg)](https://github.com/pschmitt/pynuki/actions?query=workflow%3A%22CI%22)
+
+Python library for interacting with Nuki locks and openers
+
+## Installation
+
+```bash
+pip install -U pynuki
+```
+
+## Usage
+
+```python
+from pynuki import NukiBridge
+
+bridges = NukiBridge.discover()
+br = bridges[0]
+br.token = "YOUR_TOKEN"
+
+# Locks
+br.locks[0].lock()
+br.locks[0].unlock()
+
+# Openers
+br.openers[0].activate_rto()
+br.openers[0].deactivate_rto()
+```
